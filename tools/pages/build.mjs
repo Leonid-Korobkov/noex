@@ -1,0 +1,28 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {build} from 'esbuild';
+import * as sass from 'sass';
+import * as cheerio from 'cheerio';
+const root=path.resolve(import.meta.dirname,'../..'), src=path.join(root,'src'), out=path.join(root,'dist');
+await fs.rm(out,{recursive:true,force:true});
+await fs.mkdir(path.join(out,'css'),{recursive:true}); await fs.mkdir(path.join(out,'js'),{recursive:true}); await fs.mkdir(path.join(out,'files'),{recursive:true});
+// Keep the original application, with a local-only gallery preview instead of shipping an archived license key.
+const css=new Map();
+const galleryCode=`const list=document.querySelector('.certificates__list');if(list){const d=document.createElement('dialog');d.className='archive-gallery';d.innerHTML='<button type="button" aria-label="Закрыть">×</button><img alt="Сертификат">';document.body.append(d);d.querySelector('button').onclick=()=>d.close();for(const el of list.querySelectorAll('.certificates__img')){el.tabIndex=0;el.setAttribute('role','button');const open=()=>{d.querySelector('img').src=el.dataset.src;d.showModal()};el.onclick=open;el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}}}d.onclick=e=>{if(e.target===d)d.close()}}`;
+await build({entryPoints:[path.join(src,'js/app.js')],outfile:path.join(out,'js/app.min.js'),bundle:true,minify:true,format:'iife',platform:'browser',target:'es2019',nodePaths:[path.join(import.meta.dirname,'node_modules')],plugins:[{name:'archive-scss',setup(b){b.onResolve({filter:/^@scss\//},a=>({path:path.join(src,'scss',a.path.slice(6))}));b.onLoad({filter:/\.scss$/},async a=>{if(!css.has(a.path))css.set(a.path,sass.compile(a.path,{style:'compressed',quietDeps:true,logger:sass.Logger.silent}).css.replaceAll('@img','../img'));return {contents:'',loader:'js'}});b.onLoad({filter:/\/files\/gallery\.js$/},()=>({contents:galleryCode,loader:'js'}));}}]});
+// Keep main stylesheet before the component-specific Swiper styles.
+const sheets=[...css].sort(([a],[b])=> Number(!a.endsWith('/style.scss'))-Number(!b.endsWith('/style.scss')));
+await fs.writeFile(path.join(out,'css/style.min.css'),sheets.map(([,v])=>v).join('\n')+`\n.archive-notice{margin:0;padding:9px 16px;background:#282c26;color:#fff;text-align:center;font:13px/1.4 Arial,sans-serif}.archive-notice a{color:white;text-decoration:underline}.archive-form-note{font:13px/1.4 Arial,sans-serif;margin:12px 0}.archive-gallery{border:0;background:#111;max-width:95vw;max-height:92vh;padding:18px}.archive-gallery::backdrop{background:#000c}.archive-gallery img{display:block;max-height:80vh;max-width:85vw;object-fit:contain}.archive-gallery button{display:block;color:white;font:28px Arial;margin-left:auto;cursor:pointer}.certificates__img{cursor:zoom-in}`);
+await fs.copyFile(path.join(src,'files/darkMode.js'),path.join(out,'files/darkMode.js'));
+const routes={'Проекты':'projects.html','О нас':'about.html','Услуги':'services.html','Цены':'prices.html','Статьи':'articles.html','Вакансии':'jobs.html','Контакты':'contacts.html'};
+const pages=(await fs.readdir(src)).filter(f=>f.endsWith('.html'));
+for(const file of pages){let html=await fs.readFile(path.join(src,file),'utf8');const includes=[...html.matchAll(/@@include\('([^']+)',\s*\{([\s\S]*?)\}\)/g)];for(const m of includes){let part=await fs.readFile(path.join(src,m[1]),'utf8');const title=m[2].match(/"title"\s*:\s*"([^"]+)"/);if(title)part=part.replaceAll('@@title',title[1]);html=html.replace(m[0],part)}html=html.replaceAll('@img','img');const $=cheerio.load(html);$('head').append('<meta name="robots" content="noindex, nofollow">');$('link[rel="shortcut icon"]').attr('href','img/icons/logo-noex.svg');$('body').prepend('<aside class="archive-notice">Архивная демоверсия вёрстки 2022 года · формы не отправляются. <a href="https://dev.bykorro.ru/project/noex/">О проекте</a></aside>');$('title').text($('title').text().replaceAll('@@title','НОЭКС')+' · архивная демоверсия');
+$('.menu__link,.footer-menu__link').each((_,e)=>{const a=$(e);const dest=routes[a.text().trim()];if(dest)a.attr('href',dest)});$('.header__logo').attr('href','index.html');
+$('a[href="#"]').each((_,e)=>{const a=$(e),t=a.text().trim().toLowerCase();if(t==='посмотреть услуги'||t.includes('услуги и цены'))a.attr('href','services.html');else if(t==='наши проекты')a.attr('href','projects.html');else if(t.includes('все проекты'))a.attr('href','projects.html');else if(t.includes('все услуги'))a.attr('href','services.html');else if(t.includes('все статьи'))a.attr('href','articles.html');});
+// Only the matching sample cards link to the source's available detail templates.
+$('.projects-item').first().find('a[href="#"]').attr('href','single-project.html');$('.item-services').filter((_,e)=>$(e).find('.item-services__title').text().trim()==='Буровые работы').find('.item-services__link').attr('href','single-service.html');$('.item-articles__link').first().attr('href','single-article.html');
+$('a[href="#"]').filter((_,e)=>!$(e).attr('data-goto')).removeAttr('href').attr('aria-disabled','true');
+$('form').each((_,e)=>{const form=$(e);form.removeAttr('action method data-ajax data-dev');form.find('button,input,textarea,select').attr('disabled','disabled');form.append('<p class="archive-form-note">Форма отключена в архивной версии.</p>')});$('a[href^="tel:"],a[href^="mailto:"]').removeAttr('href').attr('aria-disabled','true');$('script[src*="api-maps.yandex.ru"]').remove();
+await fs.writeFile(path.join(out,file),$.html());}
+await fs.writeFile(path.join(out,'.nojekyll'),'');
+console.log('Compiled',pages.length,'pages; CSS modules:',sheets.map(([p])=>path.basename(p)));
